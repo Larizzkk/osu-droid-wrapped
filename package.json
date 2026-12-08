@@ -1,0 +1,10 @@
+{
+  "name": "osu-droid-wrapped",
+  "version": "1.0.0",
+  "description": "osu!droid year-in-review in story format, static client with no backend",
+  "private": true,
+  "scripts": {
+    "start": "node server.js"
+  },
+  "license": "MIT"
+}
