@@ -851,7 +851,17 @@ function bindShareButtons() {
       if (!window.html2canvas) return;
       dlBtn.disabled = true;
       try {
-        const canvas = await html2canvas($("share-poster"), { backgroundColor: "#0e0e13", scale: 2, useCORS: true });
+        const poster = $("share-poster");
+        const cssWidth = poster.getBoundingClientRect().width || 400;
+        // Фиксированного scale:2 даёт картинку шириной ~800px, это заметно мыло.
+        // Считаем масштаб так, чтобы итог была около 1600px по ширине.
+        const scale = Math.max(2, 1600 / cssWidth);
+        const canvas = await html2canvas(poster, {
+          backgroundColor: "#0e0e13",
+          scale,
+          useCORS: true,
+          imageFormat: "png",
+        });
         const link = document.createElement("a");
         link.download = `osudroid-wrapped-${wrappedStats.username}-${wrappedStats.year}.png`;
         link.href = canvas.toDataURL("image/png");
