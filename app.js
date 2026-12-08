@@ -365,6 +365,7 @@ function computeStats(profile, scores, year) {
     const tBest = [...top50InYear].sort((a, b) => (b.MapPP || 0) - (a.MapPP || 0))[0];
     bestPlay = {
       map: cleanMapName(tBest.Filename),
+      hash: tBest.MapHash || null,
       pp: Number(tBest.MapPP) || 0,
       acc: normAcc(tBest.MapAccuracy),
       rank: tBest.MapRank || "S",
@@ -374,6 +375,7 @@ function computeStats(profile, scores, year) {
   } else if (bestScorePlay && (Number(bestScorePlay.pp) || 0) > 0) {
     bestPlay = {
       map: cleanMapName(bestScorePlay.filename),
+      hash: bestScorePlay.hash || null,
       pp: Number(bestScorePlay.pp) || 0,
       acc: normAcc(bestScorePlay.accuracy),
       rank: bestScorePlay.mark || "A",
@@ -383,6 +385,7 @@ function computeStats(profile, scores, year) {
   } else if (bestAccScorePlay) {
     bestPlay = {
       map: cleanMapName(bestAccScorePlay.filename),
+      hash: bestAccScorePlay.hash || null,
       pp: Number(bestAccScorePlay.pp) || null,
       acc: normAcc(bestAccScorePlay.accuracy),
       rank: bestAccScorePlay.mark || "A",
@@ -393,6 +396,7 @@ function computeStats(profile, scores, year) {
     const tBest = profile.Top50Plays[0];
     bestPlay = {
       map: cleanMapName(tBest.Filename),
+      hash: tBest.MapHash || null,
       pp: Number(tBest.MapPP) || 0,
       acc: normAcc(tBest.MapAccuracy),
       rank: tBest.MapRank || "S",
@@ -570,6 +574,7 @@ function buildSlides(st) {
     ? `${st.busiestDay.date.slice(8, 10)}.${st.busiestDay.date.slice(5, 7)} · ${st.busiestDay.count}`
     : "—";
 
+  const bpMeta = beatmapMetaOf(st, st.bestPlay?.hash);
   const tmMeta = beatmapMetaOf(st, st.topMap?.[2]);
   const tmReplayed = (st.topMap?.[1] || 0) >= 2;
 
@@ -630,17 +635,19 @@ function buildSlides(st) {
       <div class="slide-kicker">03 // ${ru ? "РЕКОРДЫ" : "RECORDS"}</div>
       <h2 class="slide-title">${ru ? "Лучший скор года" : "Best play of the year"}</h2>
       ${st.bestPlay ? `
-        <div class="play-card">
-          <div class="play-map">${st.bestPlay.map}</div>
+        <div class="play-card" style="${mapCardStyle(bpMeta)}">
+          <div class="play-map">${mapTitle(bpMeta, st.bestPlay.map)}</div>
           <div class="play-meta">
             <span class="rank-tag">${st.bestPlay.rank}</span>
             <span>${st.bestPlay.pp ? st.bestPlay.pp.toFixed(1) + " PP" : "—"}</span>
             <span>${st.bestPlay.acc.toFixed(2)}%</span>
             <span>${st.bestPlay.combo}x</span>
           </div>
+          ${mapFacts(bpMeta) ? `<div class="play-facts">${mapFacts(bpMeta)}</div>` : ""}
           <div class="mod-pills">
             ${(st.bestPlay.mods.length ? st.bestPlay.mods : ["NoMod"]).map(m => `<span class="mod-pill">${m}</span>`).join("")}
           </div>
+          ${bpMeta ? `<a class="map-link" href="${bpMeta.url}" target="_blank" rel="noopener noreferrer">${ru ? "Открыть карту" : "Open beatmap"}</a>` : ""}
         </div>
       ` : `<p class="stat-caption">${ru ? "Нет данных о скорах" : "No play data"}</p>`}
       <div class="kv-grid">
