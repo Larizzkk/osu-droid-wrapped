@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>osu!droid Wrapped: Итоги года</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;600;700&family=Unbounded:wght@600;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.9.3/dist/confetti.browser.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <canvas id="bg-canvas" aria-hidden="true"></canvas>
+
+  <main class="viewport">
+    <!-- Экран ввода ника -->
+    <section id="landing" class="screen active">
+      <header class="top-bar">
+        <span class="badge-mono">OSU!DROID // API v2.3</span>
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="ru">RU</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+      </header>
+
+      <div class="landing-body">
+        <p class="eyebrow" data-i18n="eyebrow">ИТОГИ ГОДА</p>
+        <h1 class="hero-title">
+          YOUR<br />
+          <span class="accent-pink">2026</span><br />
+          WRAPPED
+        </h1>
+        <p class="hero-sub" data-i18n="heroSub">
+          Введи свой ник в osu!droid: статистика за год, лучшие скоры, любимые моды и карточка для шеринга.
+        </p>
+
+        <form id="search-form" class="search-form" autocomplete="off">
+          <div class="input-group">
+            <input
+              id="username-input"
+              type="text"
+              placeholder="Никнейм (например, NeroYuki)"
+              data-i18n-placeholder="inputPlaceholder"
+              required
+              minlength="2"
+              maxlength="32"
+            />
+            <select id="year-select" aria-label="Год">
+              <option value="2026" selected>2026</option>
+              <option value="2025">2025</option>
+              <option value="2024">2024</option>
+            </select>
+          </div>
+          <button type="submit" id="start-btn" class="btn-primary" data-i18n="startBtn">
+            Собрать итоги
+          </button>
+        </form>
+
+        <div id="loading-box" class="loading-box hidden">
+          <div class="loader-track"><div id="loader-fill" class="loader-fill"></div></div>
+          <p id="loading-text" class="mono-small">Ищем профиль...</p>
+        </div>
+
+        <div id="error-box" class="error-box hidden" role="alert"></div>
+
+        <div class="landing-actions">
+          <button type="button" id="demo-btn" class="btn-ghost" data-i18n="demoBtn">
+            Посмотреть демо
+          </button>
+        </div>
+      </div>
+
+      <footer class="landing-footer mono-small">
+        <span>new.osudroid.moe/api2</span>
+        <span>TAP / SWIPE READY</span>
+      </footer>
+    </section>
+
+    <!-- Экран Stories -->
+    <section id="stories" class="screen hidden" aria-live="polite">
+      <div class="story-frame">
+        <div id="progress-bars" class="progress-bars"></div>
+
+        <header class="story-header">
+          <div class="player-pill">
+            <img id="hdr-avatar" class="hdr-avatar" src="" alt="" crossorigin="anonymous" />
+            <div>
+              <div id="hdr-username" class="hdr-name">Player</div>
+              <div id="hdr-rank" class="mono-small">#0</div>
+            </div>
+          </div>
+          <div class="story-controls">
+            <button type="button" id="sound-btn" class="icon-btn" title="Звук">SFX: OFF</button>
+            <button type="button" id="close-btn" class="icon-btn" title="Назад">✕</button>
+          </div>
+        </header>
+
+        <!-- Зоны тапа влево / вправо как в Stories -->
+        <div id="tap-prev" class="tap-zone tap-left" aria-label="Предыдущий слайд"></div>
+        <div id="tap-next" class="tap-zone tap-right" aria-label="Следующий слайд"></div>
+
+        <div id="slide-stage" class="slide-stage"></div>
+
+        <footer class="story-nav">
+          <button type="button" id="prev-btn" class="nav-btn">←</button>
+          <span id="slide-counter" class="mono-small">1 / 7</span>
+          <button type="button" id="next-btn" class="nav-btn">→</button>
+        </footer>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
