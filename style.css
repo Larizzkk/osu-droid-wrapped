@@ -505,6 +505,31 @@ input:focus, select:focus {
   word-break: break-word;
 }
 
+.play-facts {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-top: 8px;
+}
+
+.map-link {
+  display: inline-block;
+  margin-top: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--lime);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(200, 255, 0, 0.45);
+  padding-bottom: 2px;
+}
+
+.map-link:hover {
+  border-bottom-color: var(--lime);
+}
+
 .play-meta {
   display: flex;
   justify-content: space-between;

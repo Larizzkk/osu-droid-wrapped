@@ -14,6 +14,7 @@ const I18N = {
     startBtn: "Собрать итоги",
     demoBtn: "Посмотреть демо",
     done: "Готово!",
+    fetchingMaps: "Ищем данные карт...",
     fetchingProfile: "Загружаем профиль...",
     fetchingScores: (p) => `Читаем историю скоров (стр. ${p})...`,
     notFound: "Игрок не найден или его профиль скрыт/заблокирован.",
@@ -29,6 +30,7 @@ const I18N = {
     startBtn: "Generate Wrapped",
     demoBtn: "View demo",
     done: "Done!",
+    fetchingMaps: "Looking up beatmap data...",
     fetchingProfile: "Fetching player profile...",
     fetchingScores: (p) => `Loading score history (page ${p})...`,
     notFound: "Player not found, restricted, or banned.",
@@ -118,6 +120,33 @@ function cleanMapName(filename = "") {
   return filename.replace(/\.osu$/i, "").replace(/_/g, " ");
 }
 
+function beatmapMetaOf(st, hash) {
+  return (hash && st.beatmapMeta && st.beatmapMeta[hash]) || null;
+}
+
+// Название из osu.direct, если успели получить, иначе имя файла из скоров.
+function mapTitle(meta, fallback) {
+  return meta ? `${meta.artist} - ${meta.title} [${meta.version}]` : fallback;
+}
+
+// Фон карты с затемняющим градиентом, чтобы текст оставался читаемым.
+function mapCardStyle(meta) {
+  if (!meta) return "";
+  return (
+    "background-image:linear-gradient(90deg,rgba(14,14,19,0.95),rgba(14,14,19,0.55))," +
+    `url('${meta.bg}');background-size:cover;background-position:center;`
+  );
+}
+
+function mapFacts(meta) {
+  if (!meta) return "";
+  return [
+    meta.stars ? `★ ${meta.stars.toFixed(2)}` : "",
+    meta.bpm ? `${meta.bpm} BPM` : "",
+    meta.maxCombo ? `${meta.maxCombo}x` : "",
+  ].filter(Boolean).join(" · ");
+}
+
 function parseMods(mods) {
   if (!mods) return [];
   if (Array.isArray(mods)) {
@@ -171,6 +200,48 @@ async function apiFetch(path) {
   return res.json();
 }
 
+/* osu.direct: публичное зеркало osu!, отдаёт Access-Control-Allow-Origin: *.
+   По хэшу карты возвращает название, сложность, BPM и id, по id — фон.
+   Лимит 120 запросов в минуту, уходит не больше 2-4 запросов за генерацию. */
+const OSU_DIRECT = "https://osu.direct";
+
+async function fetchBeatmapMeta(hash) {
+  if (!hash) return null;
+  try {
+    const res = await fetch(`${OSU_DIRECT}/api/get_beatmaps?h=${encodeURIComponent(hash)}`);
+    if (!res.ok) return null;
+    const list = await res.json();
+    const bm = Array.isArray(list) ? list.find((b) => b.file_md5 === hash) : null;
+    if (!bm) return null;
+    return {
+      hash,
+      title: bm.title || "",
+      artist: bm.artist || "",
+      version: bm.version || "",
+      creator: bm.creator || "",
+      bpm: Number(bm.bpm) || 0,
+      stars: Number(bm.difficultyrating) || 0,
+      maxCombo: Number(bm.max_combo) || 0,
+      url: `${OSU_DIRECT}/b/${bm.beatmap_id}`,
+      bg: `${OSU_DIRECT}/api/media/background/${bm.beatmap_id}`,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+// Собирает метаданные для карт, показанных на слайдах 3 и 5.
+async function enrichBeatmaps(stats) {
+  const hashes = [...new Set([stats.bestPlay?.hash, stats.topMap?.[2]].filter(Boolean))].slice(0, 4);
+  if (hashes.length === 0) return stats;
+  const metas = await Promise.all(hashes.map(fetchBeatmapMeta));
+  stats.beatmapMeta = {};
+  hashes.forEach((h, i) => {
+    if (metas[i]) stats.beatmapMeta[h] = metas[i];
+  });
+  return stats;
+}
+
 async function loadPlayerWrapped(username, year) {
   const t = I18N[lang];
   showLoading(true, t.fetchingProfile, 18);
@@ -204,8 +275,12 @@ async function loadPlayerWrapped(username, year) {
     await sleep(320);
   }
 
+  showLoading(true, t.fetchingMaps, 92);
+  const stats = computeStats(profile, yearScores, year);
+  await enrichBeatmaps(stats);
+
   showLoading(true, t.done, 100);
-  return computeStats(profile, yearScores, year);
+  return stats;
 }
 
 /* ---------- Stats Engine ---------- */
@@ -220,6 +295,7 @@ function computeStats(profile, scores, year) {
   const daySet = new Set();
   const dayCounts = new Map();
   const mapCounts = new Map();
+  const mapNames = new Map();
   const modCounts = new Map();
   const markCounts = new Map();
 
@@ -260,7 +336,11 @@ function computeStats(profile, scores, year) {
     if (["SS", "XH", "X", "S", "SH"].includes(mark)) sOrSS++;
 
     const mapName = cleanMapName(s.filename);
-    mapCounts.set(mapName, (mapCounts.get(mapName) || 0) + 1);
+    // Ключом служит хэш карты: он одинаковый у всех попыток на одной карте,
+    // а имя файла может отличаться. Если хэша нет, берём имя.
+    const mapKey = s.hash || mapName;
+    mapCounts.set(mapKey, (mapCounts.get(mapKey) || 0) + 1);
+    if (!mapNames.has(mapKey)) mapNames.set(mapKey, mapName);
 
     const mods = parseMods(s.mods);
     if (mods.length === 0) {
@@ -337,9 +417,15 @@ function computeStats(profile, scores, year) {
     }
   }
 
-  // Любимый мод и самая ретрайнутая карта
+  // Любимый мод
   const sortedMods = [...modCounts.entries()].sort((a, b) => b[1] - a[1]);
-  const topMap = [...mapCounts.entries()].sort((a, b) => b[1] - a[1])[0] || ["—", 0];
+
+  // Самая переигрываемая карта: максимум попыток по хэшу.
+  // При равном счёте (например, все карты по одному разу) порядок не важен:
+  // слайд 5 покажет честное «без повторов», а не случайную карту.
+  const sortedTopMaps = [...mapCounts.entries()].sort((a, b) => b[1] - a[1]);
+  const topEntry = sortedTopMaps[0] || [null, 0];
+  const topMap = [topEntry[0] ? mapNames.get(topEntry[0]) || "—" : "—", topEntry[1], topEntry[0]];
 
   // Ночной / Дневной игрок
   const nightPlays = hours.slice(0, 6).reduce((a, b) => a + b, 0) + hours.slice(22).reduce((a, b) => a + b, 0);
@@ -484,6 +570,9 @@ function buildSlides(st) {
     ? `${st.busiestDay.date.slice(8, 10)}.${st.busiestDay.date.slice(5, 7)} · ${st.busiestDay.count}`
     : "—";
 
+  const tmMeta = beatmapMetaOf(st, st.topMap?.[2]);
+  const tmReplayed = (st.topMap?.[1] || 0) >= 2;
+
   return [
     // Slide 1: Activity
     `
@@ -602,10 +691,20 @@ function buildSlides(st) {
     `
       <div class="slide-kicker">05 // ${ru ? "МОДЫ И РЕТРАИ" : "MODS AND RETRIES"}</div>
       <h2 class="slide-title">${ru ? "Что ты переигрывал" : "What you replayed"}</h2>
-      <div class="play-card">
+      <div class="play-card" style="${tmReplayed ? mapCardStyle(tmMeta) : ""}">
         <div class="kv-label">${ru ? "Самая частая карта года" : "Most replayed beatmap"}</div>
-        <div class="play-map">${st.topMap[0]}</div>
-        <div class="mono-small" style="color:var(--lime)">${st.topMap[1]} ${ru ? "попыток" : "plays"}</div>
+        ${tmReplayed ? `
+          <div class="play-map">${mapTitle(tmMeta, st.topMap[0])}</div>
+          <div class="mono-small" style="color:var(--lime)">${st.topMap[1]} ${ru ? "попыток" : "plays"}</div>
+          ${mapFacts(tmMeta) ? `<div class="play-facts">${mapFacts(tmMeta)}</div>` : ""}
+          ${tmMeta ? `<a class="map-link" href="${tmMeta.url}" target="_blank" rel="noopener noreferrer">${ru ? "Открыть карту" : "Open beatmap"}</a>` : ""}
+        ` : `
+          <div class="play-map">${ru ? "Переигровок нет" : "No replays"}</div>
+          <div class="mono-small" style="color:var(--lime)">
+            ${ru ? `Уникальных карт: ${fmtNum(st.distinctMaps)} · Скоров: ${fmtNum(st.playsInYear)}`
+                 : `Unique maps: ${fmtNum(st.distinctMaps)} · Plays: ${fmtNum(st.playsInYear)}`}
+          </div>
+        `}
       </div>
       <div class="kv-label" style="margin-top:8px">${ru ? "Топ модов" : "Favorite mods"}</div>
       <div class="mod-pills">${modsHtml}</div>
