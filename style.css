@@ -671,3 +671,9 @@ input:focus, select:focus {
 .nav-btn:hover {
   border-color: var(--ink);
 }
+
+/* Кнопка неактивного направления: места занимает, но не видна и не кликается. */
+.nav-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}

@@ -694,6 +694,13 @@ function renderSlide(index) {
   stage.innerHTML = slidesData[currentSlide];
   $("slide-counter").textContent = `${currentSlide + 1} / ${slidesData.length}`;
 
+  // На первом слайде назад некуда, на последнем вперёд некуда.
+  // visibility, а не display: иначе счётчик поедет с центра в край.
+  const isFirst = currentSlide === 0;
+  const isLast = currentSlide === slidesData.length - 1;
+  $("prev-btn").classList.toggle("nav-hidden", isFirst);
+  $("next-btn").classList.toggle("nav-hidden", isLast);
+
   const segs = $("progress-bars").children;
   for (let i = 0; i < segs.length; i++) {
     segs[i].className = "prog-seg" + (i < currentSlide ? " done" : i === currentSlide ? " active" : "");
