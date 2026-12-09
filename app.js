@@ -21,6 +21,13 @@ const I18N = {
     networkError: "Не удалось связаться с API. Проверь соединение и попробуй ещё раз.",
     rateLimit: "Слишком много запросов к API (лимит 20/мин). Подожди минуту и попробуй снова.",
     noScoresYear: (y) => `За ${y} год скоров не найдено. Показана статистика профиля.`,
+    partialNoData: (y) => `История за ${y} год прочитана не до конца, точное число скоров неизвестно.`,
+    playsYear: "сыгранных карт за этот год",
+    playsYearPartial: "сыгранных карт за этот год (история неполная, реальное число больше)",
+    accYear: "средняя точность за год",
+    accYearPartial: "средняя точность за год (данные неполные)",
+    accOverall: "общая точность профиля, в этом году скоров нет",
+    bestPlayAllTime: "В этом году скоров нет, показан лучший скор профиля за всё время.",
     months: ["Я", "Ф", "М", "А", "М", "И", "И", "А", "С", "О", "Н", "Д"],
   },
   en: {
@@ -37,6 +44,13 @@ const I18N = {
     networkError: "Could not reach the API. Check your connection and try again.",
     rateLimit: "API rate limit hit (20 req/min). Wait a minute and retry.",
     noScoresYear: (y) => `No scores found in ${y}. Showing overall profile data.`,
+    partialNoData: (y) => `History for ${y} was only partially read, so the exact play count is unknown.`,
+    playsYear: "plays submitted this year",
+    playsYearPartial: "plays submitted this year (partial history, the real number may be higher)",
+    accYear: "average accuracy this year",
+    accYearPartial: "average accuracy this year (partial history)",
+    accOverall: "overall profile accuracy, no plays this year",
+    bestPlayAllTime: "No plays this year, showing your all-time best play instead.",
     months: ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"],
   }
 };
@@ -284,7 +298,9 @@ async function loadPlayerWrapped(username, year) {
 }
 
 /* ---------- Stats Engine ---------- */
-function computeStats(profile, scores, year) {
+// scoresComplete=false означает, что историю прочитали не до конца:
+// тогда числа за год являются нижней границей, а не точным значением.
+function computeStats(profile, scores, year, scoresComplete = true) {
   const top50InYear = (profile.Top50Plays || []).filter((p) => {
     const y = new Date(p.PlayedDate).getUTCFullYear();
     return y === Number(year);
@@ -405,6 +421,17 @@ function computeStats(profile, scores, year) {
     };
   }
 
+  // Лучший скор года может отсутствовать вовсе: тогда слайд 3 честно
+  // покажет лучший скор профиля за всё время и подпишет это.
+  const bestPlayAllTime = !scores.length && !top50InYear.length && !!bestPlay;
+
+  // Если истории скоров нет, но Top50Plays содержит игры за год,
+  // берём из них точность и комбо, иначе оставляем прочерк.
+  if (!scores.length && top50InYear.length > 0) {
+    bestAcc = Math.max(...top50InYear.map((p) => normAcc(p.MapAccuracy)));
+    maxCombo = Math.max(...top50InYear.map((p) => Number(p.MapCombo) || 0));
+  }
+
   // Самый долгий стрик дней
   const sortedDays = [...daySet].sort();
   let maxStreak = sortedDays.length ? 1 : 0;
@@ -431,13 +458,13 @@ function computeStats(profile, scores, year) {
   const topEntry = sortedTopMaps[0] || [null, 0];
   const topMap = [topEntry[0] ? mapNames.get(topEntry[0]) || "—" : "—", topEntry[1], topEntry[0]];
 
-  // Ночной / Дневной игрок
+  // Ночной / Дневной игрок. null вместо false, когда данных за год нет:
+  // иначе слайд показал бы «День» просто из-за пустой истории.
   const nightPlays = hours.slice(0, 6).reduce((a, b) => a + b, 0) + hours.slice(22).reduce((a, b) => a + b, 0);
-  const isNightOwl = scores.length > 0 && nightPlays / scores.length > 0.35;
+  const isNightOwl = scores.length ? nightPlays / scores.length > 0.35 : null;
 
   const avgAcc = scores.length ? accSum / scores.length : normAcc(profile.OverallAccuracy);
   const totalHits = hit300 + hit100 + hit50 + hitMiss;
-  if (!scores.length) bestAcc = normAcc(profile.OverallAccuracy);
 
   // Время в игре: оценка по паузам между скорами.
   // Пауза дольше 10 минут считается концом сессии.
@@ -472,6 +499,7 @@ function computeStats(profile, scores, year) {
   }
   let peakHour = 0;
   for (let h = 1; h < 24; h++) if (hours[h] > hours[peakHour]) peakHour = h;
+  if (!scores.length) peakHour = null;
 
   // Распределение рангов в порядке SS → D
   const MARK_ORDER = ["SS", "XH", "X", "S", "SH", "A", "B", "C", "D"];
@@ -482,23 +510,31 @@ function computeStats(profile, scores, year) {
 
   const registeredYear = profile.Registered ? new Date(profile.Registered).getUTCFullYear() : null;
 
-  // Архетип игрока
+  // Архетип игрока. Без скоров за год любые выводы из истории были бы
+  // выдумкой, поэтому показываем нейтральную карточку.
   const favMod = sortedMods[0]?.[0] || "NoMod";
   let archetype = { ru: "Ритм-универсал", en: "All-Rounder", descRu: "Разные карты, разные моды, без выраженных предпочтений.", descEn: "Different maps, different mods, no single favorite." };
-  if (topMap[1] >= 8) {
+  if (!scores.length) {
+    archetype = scoresComplete
+      ? { ru: "Нет данных за год", en: "No Data This Year", descRu: "В этом году скоров не сыграно, показан общий профиль.", descEn: "No plays submitted this year, so the slide shows your overall profile." }
+      : { ru: "Данные неполные", en: "Partial Data", descRu: "Историю за год не успели прочитать до конца, поэтому цифр по стилю нет.", descEn: "The year's history could not be read fully, so there is no playstyle to show." };
+  } else if (topMap[1] >= 8) {
     archetype = { ru: "Король ретраев", en: "Retry Warrior", descRu: `${topMap[1]} попыток на одной карте за год.`, descEn: `${topMap[1]} retries on a single map this year.` };
   } else if (["DT", "NC"].includes(favMod)) {
     archetype = { ru: "Демон скорости", en: "Speed Demon", descRu: "Больше всего скоров собрано с Double Time или Nightcore.", descEn: "Most of your plays this year used Double Time or Nightcore." };
   } else if (avgAcc >= 97) {
     archetype = { ru: "Хирург точности", en: "Accuracy Surgeon", descRu: `Средняя точность ${avgAcc.toFixed(2)}% за год, промахи редки.`, descEn: `${avgAcc.toFixed(2)}% average accuracy this year, with few misses.` };
   } else if (isNightOwl) {
-    archetype = { ru: "Ночной гриндер", en: "Night Grinder", descRu: "Больше трети скоров сделаны ночью, с 22:00 до 06:00.", descEn: "Over a third of your plays happened between 22:00 and 06:00." };
+    archetype = { ru: "Ночной гриндер", en: "Night Grinder", descRu: "Больше трети скоров сделаны ночью, с 22:00 до 06:00 по UTC.", descEn: "Over a third of your plays happened between 22:00 and 06:00 UTC." };
   } else if (maxStreak >= 7) {
     archetype = { ru: "Железный стрик", en: "Streak Machine", descRu: `${maxStreak} дней подряд без пропусков.`, descEn: `${maxStreak} days in a row without a break.` };
   }
 
   return {
     year,
+    scoresComplete,
+    avgAccFromProfile: !scores.length,
+    bestPlayAllTime,
     userId: profile.UserId,
     username: profile.Username,
     globalRank: profile.GlobalRank,
@@ -567,6 +603,19 @@ function buildSlides(st) {
     .join("");
 
   const noData = st.playsInYear === 0;
+  // Без данных за год нельзя утверждать «скоров нет», пока история
+  // прочитана не до конца: 0 здесь означает «неизвестно».
+  const unknownCount = noData && !st.scoresComplete;
+  const bigStat = unknownCount
+    ? `<div class="big-stat">?</div>`
+    : `<div class="big-stat" data-count="${st.playsInYear}" data-prefix="${st.scoresComplete ? "" : "≥"}">${st.scoresComplete ? "" : "≥"}${fmtNum(st.playsInYear)}</div>`;
+  const playsCaption = unknownCount
+    ? I18N[lang].partialNoData(st.year)
+    : noData
+      ? I18N[lang].noScoresYear(st.year)
+      : st.scoresComplete
+        ? I18N[lang].playsYear
+        : I18N[lang].playsYearPartial;
   const marksHtml = (st.sortedMarks || [])
     .map(([m, c], i) => `<span class="mod-pill ${i === 0 ? "top" : ""}">${m} ×${c}</span>`)
     .join("");
@@ -583,8 +632,8 @@ function buildSlides(st) {
     `
       <div class="slide-kicker">01 // ${ru ? "АКТИВНОСТЬ" : "ACTIVITY"}</div>
       <h2 class="slide-title">${ru ? `Твой ${st.year} в цифрах` : `Your ${st.year} in numbers`}</h2>
-      <div class="big-stat" data-count="${st.playsInYear}">${fmtNum(st.playsInYear)}</div>
-      <p class="stat-caption">${noData ? I18N[lang].noScoresYear(st.year) : (ru ? "сыгранных карт за этот год" : "plays submitted this year")}</p>
+      ${bigStat}
+      <p class="stat-caption">${playsCaption}</p>
       <div class="kv-grid">
         <div class="kv-item">
           <div class="kv-label">${ru ? "Активных дней" : "Active Days"}</div>
@@ -621,8 +670,8 @@ function buildSlides(st) {
           <div class="kv-val">${busiestLabel}</div>
         </div>
         <div class="kv-item">
-          <div class="kv-label">${ru ? "Пиковый час" : "Peak Hour"}</div>
-          <div class="kv-val">${String(st.peakHour).padStart(2, "0")}:00</div>
+          <div class="kv-label">${ru ? "Пиковый час (UTC)" : "Peak Hour (UTC)"}</div>
+          <div class="kv-val">${st.peakHour === null || st.peakHour === undefined ? "—" : `${String(st.peakHour).padStart(2, "0")}:00`}</div>
         </div>
         <div class="kv-item">
           <div class="kv-label">${ru ? "Скоров в день" : "Plays / Day"}</div>
@@ -650,6 +699,7 @@ function buildSlides(st) {
           ${bpMeta ? `<a class="map-link" href="${bpMeta.url}" target="_blank" rel="noopener noreferrer">${ru ? "Открыть карту" : "Open beatmap"}</a>` : ""}
         </div>
       ` : `<p class="stat-caption">${ru ? "Нет данных о скорах" : "No play data"}</p>`}
+      ${st.bestPlayAllTime ? `<p class="stat-caption">${I18N[lang].bestPlayAllTime}</p>` : ""}
       <div class="kv-grid">
         <div class="kv-item">
           <div class="kv-label">${ru ? "Скоров в Top-50" : "Top-50 Plays"}</div>
@@ -661,11 +711,11 @@ function buildSlides(st) {
         </div>
         <div class="kv-item">
           <div class="kv-label">${ru ? "Макс. комбо" : "Max Combo"}</div>
-          <div class="kv-val">${fmtNum(st.maxCombo)}x</div>
+          <div class="kv-val">${st.maxCombo ? `${fmtNum(st.maxCombo)}x` : "—"}</div>
         </div>
         <div class="kv-item">
           <div class="kv-label">${ru ? "Лучшая точность" : "Best Accuracy"}</div>
-          <div class="kv-val">${st.bestAcc.toFixed(2)}%</div>
+          <div class="kv-val">${st.bestAcc ? `${st.bestAcc.toFixed(2)}%` : "—"}</div>
         </div>
       </div>
     `,
@@ -674,7 +724,7 @@ function buildSlides(st) {
       <div class="slide-kicker">04 // ${ru ? "ТОЧНОСТЬ" : "PRECISION"}</div>
       <h2 class="slide-title">${ru ? "Клики и аккуратность" : "Hits and accuracy"}</h2>
       <div class="big-stat" data-count="${st.avgAcc}" data-decimals="2" data-suffix="%">${st.avgAcc.toFixed(2)}%</div>
-      <p class="stat-caption">${ru ? "средняя точность за год" : "average accuracy this year"}</p>
+      <p class="stat-caption">${st.avgAccFromProfile ? I18N[lang].accOverall : (st.scoresComplete ? I18N[lang].accYear : I18N[lang].accYearPartial)}</p>
       <div class="hit-bar">
         <div class="hb-300" style="width:${p300}%"></div>
         <div class="hb-100" style="width:${p100}%"></div>
@@ -734,8 +784,8 @@ function buildSlides(st) {
           <div class="kv-val">${fmtNum(st.overallPlaycount)}</div>
         </div>
         <div class="kv-item">
-          <div class="kv-label">${ru ? "Режим дня" : "Time Window"}</div>
-          <div class="kv-val">${st.isNightOwl ? (ru ? "Ночь" : "Night") : (ru ? "День" : "Day")}</div>
+          <div class="kv-label">${ru ? "Время суток (UTC)" : "Time Window (UTC)"}</div>
+          <div class="kv-val">${st.isNightOwl === null || st.isNightOwl === undefined ? "—" : (st.isNightOwl ? (ru ? "Ночь" : "Night") : (ru ? "День" : "Day"))}</div>
         </div>
         <div class="kv-item">
           <div class="kv-label">${ru ? "Регион" : "Region"}</div>
@@ -758,7 +808,7 @@ function buildSlides(st) {
         <div class="poster-stats">
           <div class="poster-stat">
             <div class="kv-label">${st.year} PLAYS</div>
-            <div class="kv-val">${fmtNum(st.playsInYear)}</div>
+            <div class="kv-val">${st.scoresComplete ? "" : "≥"}${fmtNum(st.playsInYear)}</div>
           </div>
           <div class="poster-stat">
             <div class="kv-label">AVG ACC</div>
@@ -821,13 +871,14 @@ function renderSlide(index) {
     if (counter && !Number.isNaN(target)) {
       const dec = Number(counter.dataset.decimals || 0);
       const suffix = counter.dataset.suffix || "";
+      const prefix = counter.dataset.prefix || "";
       const obj = { v: 0 };
       gsap.to(obj, {
         v: target,
         duration: 0.9,
         ease: "power2.out",
         onUpdate: () => {
-          counter.textContent = (dec ? obj.v.toFixed(dec) : fmtNum(obj.v)) + suffix;
+          counter.textContent = prefix + (dec ? obj.v.toFixed(dec) : fmtNum(obj.v)) + suffix;
         },
       });
     }
@@ -958,6 +1009,9 @@ $("search-form").addEventListener("submit", async (e) => {
 $("demo-btn").addEventListener("click", () => {
   const demoStats = {
     year: $("year-select").value,
+    scoresComplete: true,
+    avgAccFromProfile: false,
+    bestPlayAllTime: false,
     userId: 5455,
     username: "NeroYuki (Demo)",
     globalRank: 223,
