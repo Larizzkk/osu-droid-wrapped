@@ -16,7 +16,7 @@ const I18N = {
     done: "Готово!",
     fetchingMaps: "Ищем данные карт...",
     fetchingProfile: "Загружаем профиль...",
-    fetchingScores: (p) => `Читаем историю скоров (стр. ${p})...`,
+    fetchingScores: (p, n) => `Читаем историю скоров (стр. ${p}, ${n} скоров)...`,
     notFound: "Игрок не найден или его профиль скрыт/заблокирован.",
     networkError: "Не удалось связаться с API. Проверь соединение и попробуй ещё раз.",
     rateLimit: "Слишком много запросов к API (лимит 20/мин). Подожди минуту и попробуй снова.",
@@ -39,7 +39,7 @@ const I18N = {
     done: "Done!",
     fetchingMaps: "Looking up beatmap data...",
     fetchingProfile: "Fetching player profile...",
-    fetchingScores: (p) => `Loading score history (page ${p})...`,
+    fetchingScores: (p, n) => `Loading score history (page ${p}, ${n} scores)...`,
     notFound: "Player not found, restricted, or banned.",
     networkError: "Could not reach the API. Check your connection and try again.",
     rateLimit: "API rate limit hit (20 req/min). Wait a minute and retry.",
@@ -201,17 +201,54 @@ function fmtDuration(sec) {
 }
 
 /* ---------- API Fetching ---------- */
-async function apiFetch(path) {
-  let res;
-  try {
-    res = await fetch(`${API_ORIGIN}${path}`);
-  } catch (err) {
-    throw new Error("NETWORK");
+// API держит фиксированное окно 20 запросов на 60 секунд, а заголовки
+// ratelimit-* и Retry-After не отдаются через CORS (проверено: их нет в
+// access-control-expose-headers). Поэтому считаем запросы сами: скользящее
+// окно с запасом в два запроса, чтобы не упираться в 429, и запасной
+// откат на 11 секунд, если 429 всё же пришёл (сервер отдаёт Retry-After: 10).
+const RATE_WINDOW_MS = 60000;
+const RATE_MAX = 18;
+const RATE_BACKOFF_MS = 11000;
+const rateStamps = [];
+
+async function rateWait(deadline) {
+  for (;;) {
+    const now = Date.now();
+    while (rateStamps.length && now - rateStamps[0] >= RATE_WINDOW_MS) rateStamps.shift();
+    if (rateStamps.length < RATE_MAX) break;
+    const wait = RATE_WINDOW_MS - (now - rateStamps[0]) + 500;
+    if (Date.now() + wait > deadline) throw new Error("TIME_BUDGET");
+    await sleep(wait);
   }
-  if (res.status === 404) throw new Error("NOT_FOUND");
-  if (res.status === 429) throw new Error("RATE_LIMIT");
-  if (!res.ok) throw new Error(`HTTP_${res.status}`);
-  return res.json();
+  rateStamps.push(Date.now());
+}
+
+// deadline ограничивает только долгую историю скоров: профиль и карты
+// грузятся без него, чтобы лимит бюджета не обрушил всю загрузку.
+async function apiFetch(path, opts = {}) {
+  const deadline = opts.deadline ?? Infinity;
+  const retries = opts.retries ?? 2;
+
+  for (let attempt = 0; ; attempt++) {
+    await rateWait(deadline);
+
+    let res;
+    try {
+      res = await fetch(`${API_ORIGIN}${path}`);
+    } catch (_) {
+      throw new Error("NETWORK");
+    }
+
+    if (res.status === 404) throw new Error("NOT_FOUND");
+    if (res.status === 429) {
+      if (attempt >= retries) throw new Error("RATE_LIMIT");
+      if (Date.now() + RATE_BACKOFF_MS > deadline) throw new Error("TIME_BUDGET");
+      await sleep(RATE_BACKOFF_MS);
+      continue;
+    }
+    if (!res.ok) throw new Error(`HTTP_${res.status}`);
+    return res.json();
+  }
 }
 
 /* osu.direct: публичное зеркало osu!, отдаёт Access-Control-Allow-Origin: *.
@@ -256,9 +293,16 @@ async function enrichBeatmaps(stats) {
   return stats;
 }
 
+const SCORES_PAGE_SIZE = 100;
+// Чтение истории упирается в лимит 20 запросов в минуту, поэтому бюджет
+// задаёт не число страниц, а время: 150 секунд это около 45 страниц и
+// 4500 скоров. Не успели — показываем то, что прочитали, и помечаем
+// историю неполной, а не выдаём «скоров за год нет».
+const HISTORY_BUDGET_MS = 150000;
+
 async function loadPlayerWrapped(username, year) {
   const t = I18N[lang];
-  showLoading(true, t.fetchingProfile, 18);
+  showLoading(true, t.fetchingProfile, 8);
 
   const profile = await apiFetch(`/profile-username/${encodeURIComponent(username)}`);
 
@@ -266,31 +310,93 @@ async function loadPlayerWrapped(username, year) {
   const yearEnd = Math.floor(new Date(`${Number(year) + 1}-01-01T00:00:00Z`).getTime() / 1000);
 
   const yearScores = [];
-  const MAX_PAGES = 7; // До 700 скоров с учётом лимита 20 req/min
+  const seen = new Set();
+  const deadline = Date.now() + HISTORY_BUDGET_MS;
+  let scoresComplete = true;
+  let pagesRead = 0;
 
-  for (let page = 0; page < MAX_PAGES; page++) {
-    showLoading(true, t.fetchingScores(page + 1), 25 + page * 10);
+  // order=date отдаёт страницы от новых скоров к старым, всегда по 100 штук.
+  const readPage = async (page) => {
+    pagesRead++;
+    const pct = Math.min(88, 20 + pagesRead * 3);
+    showLoading(true, t.fetchingScores(pagesRead, yearScores.length), pct);
     const batch = await apiFetch(
-      `/score-search?username=${encodeURIComponent(profile.Username)}&order=date&page=${page}`
+      `/score-search?username=${encodeURIComponent(profile.Username)}&order=date&page=${page}`,
+      { deadline }
     );
-    if (!Array.isArray(batch) || batch.length === 0) break;
+    return Array.isArray(batch) ? batch : [];
+  };
 
-    let hitOlder = false;
-    for (const s of batch) {
-      const ts = Number(s.date) || 0;
-      if (ts >= yearStart && ts < yearEnd) {
-        yearScores.push(s);
-      } else if (ts < yearStart) {
-        hitOlder = true;
+  const cache = new Map();
+  const getPage = async (page) => {
+    if (cache.has(page)) return cache.get(page);
+    if (Date.now() > deadline) return null;
+    const batch = await readPage(page);
+    cache.set(page, batch);
+    return batch;
+  };
+
+  // Самая старая дата на странице. Пустая страница конец истории,
+  // поэтому считается границей, старше которой данных уже нет.
+  const oldestOf = (batch) => (batch.length ? Number(batch[batch.length - 1].date) || 0 : -Infinity);
+
+  try {
+    // Галоп по страницам: находим первую страницу, где уже есть скоры
+    // старше конца нужного года, и пропускаем всё более новое.
+    let lastNewer = 0;
+    let boundary = 0;
+    let page = 0;
+    for (;;) {
+      const batch = await getPage(page);
+      if (batch === null) throw new Error("TIME_BUDGET");
+      if (oldestOf(batch) < yearEnd || batch.length < SCORES_PAGE_SIZE) {
+        boundary = page;
+        break;
+      }
+      lastNewer = page;
+      page = page === 0 ? 1 : page * 2;
+      if (page > 1e6) {
+        boundary = page;
+        break;
       }
     }
 
-    if (hitOlder || batch.length < 100) break;
-    await sleep(320);
+    // Двоичный поиск уточняет границу, чтобы не читать лишние страницы.
+    while (boundary - lastNewer > 1) {
+      const mid = Math.floor((lastNewer + boundary) / 2);
+      const batch = await getPage(mid);
+      if (batch === null) throw new Error("TIME_BUDGET");
+      if (oldestOf(batch) < yearEnd || batch.length < SCORES_PAGE_SIZE) boundary = mid;
+      else lastNewer = mid;
+    }
+
+    // Дальше идём вперёд, пока страница содержит скоры нужного года.
+    for (let p = boundary; ; p++) {
+      const batch = await getPage(p);
+      if (batch === null) throw new Error("TIME_BUDGET");
+      let reachedOlder = false;
+      for (const s of batch) {
+        const ts = Number(s.date) || 0;
+        if (ts < yearStart) {
+          reachedOlder = true;
+          break;
+        }
+        if (ts >= yearEnd) continue;
+        const key = s.id ?? `${s.hash}|${s.date}|${s.score}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        yearScores.push(s);
+      }
+      if (reachedOlder || batch.length < SCORES_PAGE_SIZE) break;
+    }
+  } catch (err) {
+    // Бюджет или лимит запросов: продолжаем с тем, что уже прочитано.
+    if (err.message !== "TIME_BUDGET" && err.message !== "RATE_LIMIT") throw err;
+    scoresComplete = false;
   }
 
-  showLoading(true, t.fetchingMaps, 92);
-  const stats = computeStats(profile, yearScores, year);
+  showLoading(true, t.fetchingMaps, 94);
+  const stats = computeStats(profile, yearScores, year, scoresComplete);
   await enrichBeatmaps(stats);
 
   showLoading(true, t.done, 100);
@@ -959,7 +1065,9 @@ function showLoading(show, text = "", pct = 0) {
   $("loading-box").classList.toggle("hidden", !show);
   $("start-btn").disabled = show;
   if (text) $("loading-text").textContent = text;
-  $("loader-fill").style.width = `${pct}%`;
+  // Прогресс считается приблизительно и обязан оставаться в пределах 100%.
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  $("loader-fill").style.width = `${clamped}%`;
 }
 
 function showError(msg) {
